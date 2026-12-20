@@ -1,0 +1,91 @@
+name: Validar API
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: nebulosa-api-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validar-e-testar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validar nome da branch
+        if: github.event_name == 'pull_request'
+        env:
+          NOME_BRANCH: ${{ github.head_ref }}
+        run: |
+          if [[ "$NOME_BRANCH" =~ ^(feat|ci|fix|refactor|chore|docs|tests)/[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+            echo "Nome de branch válido: $NOME_BRANCH"
+          else
+            echo "Nome de branch inválido: $NOME_BRANCH"
+            exit 1
+          fi
+
+      - name: Baixar os arquivos do repositório
+        uses: actions/checkout@v7
+
+      - name: Configurar o Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Executar testes
+        id: run_tests
+        run: ./mvnw --batch-mode test
+
+      - name: Atualizar labels da PR
+        if: always() && github.event_name == 'pull_request' && steps.run_tests.outcome != 'skipped'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const resultadoTestes = '${{ steps.run_tests.outcome }}';
+            const numeroDaPR = context.issue.number;
+            const proprietario = context.repo.owner;
+            const repositorio = context.repo.repo;
+
+            const { data: informacoesPR } = await github.rest.issues.get({
+              owner: proprietario,
+              repo: repositorio,
+              issue_number: numeroDaPR
+            });
+
+            const labelsAntigas = informacoesPR.labels
+              .map(label => label.name)
+              .filter(nome => nome.startsWith('testes-'));
+
+            for (const nome of labelsAntigas) {
+              await github.rest.issues.removeLabel({
+                owner: proprietario,
+                repo: repositorio,
+                issue_number: numeroDaPR,
+                name: nome
+              });
+            }
+
+            const novaLabel =
+              resultadoTestes === 'success' ? 'testes-aprovados' : 'testes-reprovados';
+
+            await github.rest.issues.addLabels({
+              owner: proprietario,
+              repo: repositorio,
+              issue_number: numeroDaPR,
+              labels: [novaLabel]
+            });
